@@ -407,17 +407,13 @@ void CAddonDatabase::SyncInstalled(const std::set<std::string>& ids,
     std::set_difference(ids.begin(), ids.end(), db.begin(), db.end(), std::inserter(added, added.end()));
     std::set_difference(db.begin(), db.end(), ids.begin(), ids.end(), std::inserter(removed, removed.end()));
 
-    for (const auto& id : added)
-      CLog::Log(LOGDEBUG, "CAddonDatabase: {} has been installed.", id);
-
-    for (const auto& id : removed)
-      CLog::Log(LOGDEBUG, "CAddonDatabase: {} has been uninstalled.", id);
-
     std::string now = CDateTime::GetCurrentDateTime().GetAsDBDateTime();
     BeginTransaction();
     for (const auto& id : added)
     {
       int enable = 0;
+
+      CLog::Log(LOGDEBUG, "CAddonDatabase: {} has been installed.", id);
 
       if (system.find(id) != system.end() || optional.find(id) != optional.end())
         enable = 1;
@@ -426,13 +422,34 @@ void CAddonDatabase::SyncInstalled(const std::set<std::string>& ids,
         "VALUES('%s', %d, '%s')", id.c_str(), enable, now.c_str()));
     }
 
-    for (const auto& id : removed)
+for (const auto& id : removed)
     {
+#if defined(ANDROID)
+      // ANDROID FIX: The OS may delete the files from the cache partition, where
+      // system addons live at any time. If a System addon is missing from disk,
+      // it is likely a cache eviction, not a user uninstall. We must preserve
+      // the DB record so Kodi knows to re-extract the assets on next boot (via UnpackAssets).
+      // User addons live in internal storage (durable), so they are safe to sync.
+      
+      // Query the existing record to see if it was a System addon.
+      // Note: We cannot rely on the 'system' argument passed to this function 
+      // because the disk scan already failed to find the file.
+      std::string origin = GetSingleValue("installed", "origin", PrepareSQL("addonID='%s'", id.c_str()));
+      if (origin == ORIGIN_SYSTEM)
+      {
+        CLog::Log(LOGWARNING, "CAddonDatabase: System addon {} missing from disk. "
+                              "Skipping DB deletion to allow Android asset recovery.", id);
+        continue;
+      }
+#endif
+
+      CLog::Log(LOGDEBUG, "CAddonDatabase: {} has been uninstalled.", id);
+
       m_pDS->exec(PrepareSQL("DELETE FROM installed WHERE addonID='%s'", id.c_str()));
       RemoveAllUpdateRulesForAddon(id);
       DeleteRepository(id);
     }
-
+    
     for (const auto& id : system)
     {
       m_pDS->exec(PrepareSQL("UPDATE installed SET enabled=1 WHERE addonID='%s'", id.c_str()));
